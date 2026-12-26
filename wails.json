@@ -1,0 +1,16 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "NetFix",
+  "outputfilename": "NetFix",
+  "frontend:dir": "frontend",
+  "author": {
+    "name": "NetFix"
+  },
+  "info": {
+    "companyName": "NetFix",
+    "productName": "NetFix",
+    "productVersion": "1.0.0",
+    "copyright": "Copyright © 2026 NetFix",
+    "comments": "Cross-platform Proxy and DNS Diagnostic and Auto-Fix Tool"
+  }
+}

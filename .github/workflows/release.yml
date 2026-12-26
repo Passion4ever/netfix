@@ -1,0 +1,126 @@
+name: Release NetFix
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-14
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            platform: darwin/arm64
+          - arch: amd64
+            platform: darwin/amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Wails CLI
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
+          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
+
+      - name: Run Go tests
+        run: go test ./...
+
+      - name: Build macOS App
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VER="${VERSION#v}"
+          if [[ "$VER" == "main" || -z "$VER" ]]; then VER="0.2.1"; fi
+          wails build -platform ${{ matrix.platform }} -ldflags "-X main.appVersion=${VER} -X main.githubRepo=${{ github.repository }}"
+          chmod +x scripts/fix-mac-icon.sh
+          ./scripts/fix-mac-icon.sh build/appicon.png build/bin/NetFix.app
+
+      - name: Package zip
+        run: |
+          cd build/bin
+          ditto -c -k --sequesterRsrc --keepParent NetFix.app "NetFix-macOS-${{ matrix.arch }}.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetFix-macOS-${{ matrix.arch }}
+          path: build/bin/NetFix-macOS-${{ matrix.arch }}.zip
+
+  build-windows:
+    name: Build Windows (amd64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Wails CLI
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
+          echo "$((go env GOPATH))\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run Go tests
+        run: go test ./...
+
+      - name: Build Windows App
+        shell: pwsh
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          $ver = $env:VERSION -replace '^v', ''
+          if (-not $ver -or $ver -eq 'main') { $ver = '0.2.1' }
+          wails build -platform windows/amd64 -ldflags "-X main.appVersion=$ver -X main.githubRepo=${{ github.repository }}"
+          Copy-Item build/bin/NetFix.exe build/bin/NetFix-Windows-amd64.exe
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetFix-Windows-amd64
+          path: build/bin/NetFix-Windows-amd64.exe
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## 下载说明
+            - **macOS (M1/M2/M3/M4 芯片)**：下载 `NetFix-macOS-arm64.zip`，解压后拖入 `应用程序` 文件夹
+            - **macOS (Intel 芯片)**：下载 `NetFix-macOS-amd64.zip`，解压后拖入 `应用程序` 文件夹
+            - **Windows 10 / 11**：下载 `NetFix-Windows-amd64.exe`，直接双击运行（免安装）
+
+            > **macOS 首次打开提示「无法验证开发者 / 已损坏」时**，在终端运行一次：
+            > ```bash
+            > xattr -cr /Applications/NetFix.app
+            > ```
+          files: |
+            dist/NetFix-macOS-arm64.zip
+            dist/NetFix-macOS-amd64.zip
+            dist/NetFix-Windows-amd64.exe
