@@ -19,7 +19,7 @@ import (
 
 // Overridden at build time via -ldflags "-X main.appVersion=... -X main.githubRepo=owner/repo"
 var (
-	appVersion = "1.0.1"
+	appVersion = "1.0.2"
 	githubRepo = "Passion4ever/netfix"
 )
 

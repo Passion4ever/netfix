@@ -5,6 +5,7 @@ package platform
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -12,26 +13,47 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf16"
+
+	"golang.org/x/sys/windows/registry"
 
 	"network-fixer/internal/model"
 )
+
+const internetSettingsKey = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
+
+var (
+	wininetDLL        = syscall.NewLazyDLL("wininet.dll")
+	internetSetOption = wininetDLL.NewProc("InternetSetOptionW")
+)
+
+const (
+	internetOptionSettingsChanged = 39
+	internetOptionRefresh         = 37
+)
+
+// notifyWinINETProxyChanged notifies Windows & browsers immediately that proxy registry settings changed.
+func notifyWinINETProxyChanged() {
+	_, _, _ = internetSetOption.Call(0, internetOptionSettingsChanged, 0, 0)
+	_, _, _ = internetSetOption.Call(0, internetOptionRefresh, 0, 0)
+}
 
 // OSName returns the human-readable operating system name.
 func OSName() string {
 	return "Windows"
 }
 
-// IsPasswordlessEnabled reports whether the current process already runs elevated (Windows).
+// IsPasswordlessEnabled reports whether passwordless sudo is configured (macOS-only concept).
 func IsPasswordlessEnabled() bool {
 	return false
 }
 
-// EnablePasswordless is reserved for future Windows elevated helper/task setup.
+// EnablePasswordless is not used on Windows.
 func EnablePasswordless(ctx context.Context) error {
-	return fmt.Errorf("Windows 免密授权将在后续版本支持（目前清理代理和刷 DNS 缓存本身免 UAC）")
+	return fmt.Errorf("Windows 无需配置免密规则")
 }
 
-// DisablePasswordless is reserved for future Windows elevated helper/task cleanup.
+// DisablePasswordless is not used on Windows.
 func DisablePasswordless(ctx context.Context) error {
 	return nil
 }
@@ -47,30 +69,52 @@ func runCmd(ctx context.Context, name string, args ...string) (string, error) {
 		if msg == "" {
 			msg = strings.TrimSpace(out.String())
 		}
-		return out.String(), fmt.Errorf("%s %s: %w (%s)", name, strings.Join(args, " "), err, msg)
+		if msg != "" {
+			return out.String(), fmt.Errorf("%s 失败: %s", name, msg)
+		}
+		return out.String(), fmt.Errorf("%s 失败: %w", name, err)
 	}
 	return out.String(), nil
 }
 
+// encodePowerShellUTF16LE encodes a PowerShell script for `-EncodedCommand`,
+// completely avoiding quoting, newline, and Chinese adapter-name escaping issues.
+func encodePowerShellUTF16LE(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	b := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		b[i*2] = byte(v)
+		b[i*2+1] = byte(v >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
 func runPowerShell(ctx context.Context, script string) (string, error) {
-	utf8Script := "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + script
-	return runCmd(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", utf8Script)
+	full := "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n" + script
+	encoded := encodePowerShellUTF16LE(full)
+	return runCmd(ctx, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded)
 }
 
 func runElevatedPowerShell(ctx context.Context, script string) error {
-	// Escape single quotes for PowerShell single-quoted string
-	escaped := strings.ReplaceAll(script, "'", "''")
+	encodedInner := encodePowerShellUTF16LE(script)
 	wrapper := fmt.Sprintf(
-		`$p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-Command','%s'; exit $p.ExitCode`,
-		escaped,
+		`$p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','%s'; exit $p.ExitCode`,
+		encodedInner,
 	)
 	_, err := runPowerShell(ctx, wrapper)
-	return err
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "canceled") || strings.Contains(err.Error(), "取消") {
+			return fmt.Errorf("用户取消了管理员授权")
+		}
+		return err
+	}
+	return nil
 }
 
 // GetDefaultRoute returns (interfaceAlias, gateway, error) via PowerShell Get-NetRoute.
 func GetDefaultRoute(ctx context.Context) (string, string, error) {
-	script := `$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1; if ($r) { [PSCustomObject]@{ Alias = $r.InterfaceAlias; Gateway = $r.NextHop } | ConvertTo-Json -Compress }`
+	script := `$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
+if ($r) { [PSCustomObject]@{ Alias = $r.InterfaceAlias; Gateway = $r.NextHop } | ConvertTo-Json -Compress }`
 	out, err := runPowerShell(ctx, script)
 	if err != nil {
 		return "", "", err
@@ -153,42 +197,60 @@ func isWindowsTunName(s string) bool {
 		strings.Contains(lower, "tun")
 }
 
-// GetSystemProxy reads Windows WinINET proxy settings from HKCU Internet Settings.
+// GetSystemProxy reads Windows WinINET proxy settings directly via native Windows registry API (zero shell overhead).
 func GetSystemProxy(ctx context.Context) (model.SystemProxyState, error) {
-	script := `$p = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue; [PSCustomObject]@{ Enable = [int]($p.ProxyEnable); Server = [string]($p.ProxyServer); Auto = [string]($p.AutoConfigURL); Override = [string]($p.ProxyOverride) } | ConvertTo-Json -Compress`
-	out, err := runPowerShell(ctx, script)
+	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE)
 	if err != nil {
 		return model.SystemProxyState{}, err
 	}
-	var raw struct {
-		Enable   int    `json:"Enable"`
-		Server   string `json:"Server"`
-		Auto     string `json:"Auto"`
-		Override string `json:"Override"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &raw); err != nil {
-		return model.SystemProxyState{}, err
-	}
-	return ParseWindowsProxyServer(raw.Enable == 1, raw.Server, raw.Auto, raw.Override), nil
+	defer k.Close()
+
+	enableVal, _, _ := k.GetIntegerValue("ProxyEnable")
+	serverVal, _, _ := k.GetStringValue("ProxyServer")
+	autoVal, _, _ := k.GetStringValue("AutoConfigURL")
+	overrideVal, _, _ := k.GetStringValue("ProxyOverride")
+
+	return ParseWindowsProxyServer(enableVal == 1, serverVal, autoVal, overrideVal), nil
 }
 
 // GetServiceDNS returns DNS servers configured on the given Windows network adapter.
 func GetServiceDNS(ctx context.Context, service string) (servers []string, isDHCP bool, err error) {
-	out, err := runCmd(ctx, "netsh", "interface", "ip", "show", "dnsservers", fmt.Sprintf("name=%s", service))
-	if err != nil {
-		// Fallback to PowerShell Get-DnsClientServerAddress
-		ps := fmt.Sprintf(`(Get-DnsClientServerAddress -InterfaceAlias '%s' -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ","`,
-			strings.ReplaceAll(service, "'", "''"))
-		psOut, psErr := runPowerShell(ctx, ps)
-		if psErr != nil {
-			return nil, false, err
+	// Use PowerShell Get-DnsClientServerAddress + WMI/CIM to accurately tell static vs DHCP even on Chinese Windows.
+	safeSvc := strings.ReplaceAll(service, "'", "''")
+	script := fmt.Sprintf(`
+$alias = '%s'
+$addrs = @(Get-DnsClientServerAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ServerAddresses)
+$reg = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*" -ErrorAction SilentlyContinue
+$adapter = Get-NetAdapter -Name $alias -ErrorAction SilentlyContinue
+$static = $false
+if ($adapter) {
+  $guid = $adapter.InterfaceGuid
+  $p = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction SilentlyContinue
+  if ($p -and $p.NameServer -and $p.NameServer.Trim() -ne '') { $static = $true }
+}
+[PSCustomObject]@{ Servers = $addrs; IsDHCP = (-not $static) } | ConvertTo-Json -Compress
+`, safeSvc)
+
+	out, psErr := runPowerShell(ctx, script)
+	if psErr == nil && strings.TrimSpace(out) != "" {
+		var res struct {
+			Servers []string `json:"Servers"`
+			IsDHCP  bool     `json:"IsDHCP"`
 		}
-		for _, s := range strings.Split(strings.TrimSpace(psOut), ",") {
-			if ip := net.ParseIP(strings.TrimSpace(s)); ip != nil {
-				servers = append(servers, ip.String())
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &res); err == nil {
+			for _, s := range res.Servers {
+				if ip := net.ParseIP(strings.TrimSpace(s)); ip != nil && ip.To4() != nil {
+					servers = append(servers, ip.String())
+				}
 			}
+			return servers, res.IsDHCP, nil
 		}
-		return servers, len(servers) == 0, nil
+	}
+
+	// Fallback to netsh
+	out, err = runCmd(ctx, "netsh", "interface", "ip", "show", "dnsservers", fmt.Sprintf("name=%s", service))
+	if err != nil {
+		return nil, false, err
 	}
 	servers, isDHCP = ParseWindowsNetshDNS(out)
 	return servers, isDHCP, nil
@@ -196,7 +258,7 @@ func GetServiceDNS(ctx context.Context, service string) (servers []string, isDHC
 
 // GetResolverDNS returns active IPv4 DNS servers across up adapters on Windows.
 func GetResolverDNS(ctx context.Context) ([]string, error) {
-	script := `(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses.Count -gt 0 } | Select-Object -First 1).ServerAddresses -join ","`
+	script := `@(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses.Count -gt 0 } | Select-Object -First 1 -ExpandProperty ServerAddresses) -join ","`
 	out, err := runPowerShell(ctx, script)
 	if err != nil {
 		return nil, err
@@ -255,7 +317,7 @@ func ListProxyProcesses(ctx context.Context) ([]model.ProxyProcess, error) {
 	return ParseWindowsTasklistCSV(out), nil
 }
 
-// SystemResolveHost resolves a domain using Windows system DNS client (via default resolver).
+// SystemResolveHost resolves a domain using Windows system DNS client.
 func SystemResolveHost(ctx context.Context, domain string) ([]string, error) {
 	addrs, err := net.DefaultResolver.LookupIP(ctx, "ip4", domain)
 	if err != nil {
@@ -280,50 +342,64 @@ func FlushDNSCache(ctx context.Context) error {
 	return err
 }
 
-// DisableSystemProxy disables HKCU Internet Settings proxy and removes AutoConfigURL (no admin required).
+// DisableSystemProxy disables HKCU Internet Settings proxy directly via native Windows registry API (no UAC, zero PowerShell).
 func DisableSystemProxy(ctx context.Context, service string) error {
-	script := `
-$path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-Set-ItemProperty -Path $path -Name ProxyEnable -Value 0
-Remove-ItemProperty -Path $path -Name AutoConfigURL -ErrorAction SilentlyContinue
-`
-	_, err := runPowerShell(ctx, script)
-	return err
+	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE)
+	if err != nil {
+		return fmt.Errorf("打开系统代理注册表失败: %w", err)
+	}
+	defer k.Close()
+
+	if err := k.SetDWordValue("ProxyEnable", 0); err != nil {
+		return fmt.Errorf("关闭系统代理失败: %w", err)
+	}
+	_ = k.DeleteValue("AutoConfigURL")
+	notifyWinINETProxyChanged()
+	return nil
 }
 
-// RestoreSystemProxy restores HKCU Internet Settings proxy from snapshot.
+// RestoreSystemProxy restores HKCU Internet Settings proxy directly via native Windows registry API.
 func RestoreSystemProxy(ctx context.Context, service string, st model.SystemProxyState) error {
-	enable, server := FormatWindowsProxyServer(st)
-	enableInt := 0
-	if enable {
-		enableInt = 1
+	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE)
+	if err != nil {
+		return fmt.Errorf("打开系统代理注册表失败: %w", err)
 	}
-	var sb strings.Builder
-	sb.WriteString("$path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'\n")
-	sb.WriteString(fmt.Sprintf("Set-ItemProperty -Path $path -Name ProxyEnable -Value %d\n", enableInt))
+	defer k.Close()
+
+	enable, server := FormatWindowsProxyServer(st)
+	var enableVal uint32
+	if enable {
+		enableVal = 1
+	}
+	if err := k.SetDWordValue("ProxyEnable", enableVal); err != nil {
+		return err
+	}
 	if server != "" {
-		sb.WriteString(fmt.Sprintf("Set-ItemProperty -Path $path -Name ProxyServer -Value '%s'\n", strings.ReplaceAll(server, "'", "''")))
+		if err := k.SetStringValue("ProxyServer", server); err != nil {
+			return err
+		}
 	}
 	if st.AutoProxy && st.AutoProxyURL != "" {
-		sb.WriteString(fmt.Sprintf("Set-ItemProperty -Path $path -Name AutoConfigURL -Value '%s'\n", strings.ReplaceAll(st.AutoProxyURL, "'", "''")))
+		if err := k.SetStringValue("AutoConfigURL", st.AutoProxyURL); err != nil {
+			return err
+		}
 	} else {
-		sb.WriteString("Remove-ItemProperty -Path $path -Name AutoConfigURL -ErrorAction SilentlyContinue\n")
+		_ = k.DeleteValue("AutoConfigURL")
 	}
-	_, err := runPowerShell(ctx, sb.String())
-	return err
+	notifyWinINETProxyChanged()
+	return nil
 }
 
 func buildWindowsSetDNSScript(service string, servers []string) string {
 	safeSvc := strings.ReplaceAll(service, "'", "''")
 	if len(servers) == 0 {
-		return fmt.Sprintf(`netsh interface ip set dns name="%s" source=dhcp`, safeSvc)
+		return fmt.Sprintf(`Set-DnsClientServerAddress -InterfaceAlias '%s' -ResetServerAddresses -ErrorAction Stop`, safeSvc)
 	}
-	var cmds []string
-	cmds = append(cmds, fmt.Sprintf(`netsh interface ip set dns name="%s" source=static addr=%s register=primary`, safeSvc, servers[0]))
-	for i := 1; i < len(servers); i++ {
-		cmds = append(cmds, fmt.Sprintf(`netsh interface ip add dns name="%s" addr=%s index=%s`, safeSvc, servers[i], strconv.Itoa(i+1)))
+	quoted := make([]string, len(servers))
+	for i, s := range servers {
+		quoted[i] = fmt.Sprintf("'%s'", s)
 	}
-	return strings.Join(cmds, "; ")
+	return fmt.Sprintf(`Set-DnsClientServerAddress -InterfaceAlias '%s' -ServerAddresses @(%s) -ErrorAction Stop`, safeSvc, strings.Join(quoted, ","))
 }
 
 // SetServiceDNS sets DNS servers on a Windows adapter (uses UAC elevation if needed).
@@ -341,21 +417,27 @@ func BounceInterface(ctx context.Context, service, device string) error {
 	if name == "" {
 		name = device
 	}
-	script := fmt.Sprintf(`Restart-NetAdapter -Name '%s' -Confirm:$false`, strings.ReplaceAll(name, "'", "''"))
+	script := fmt.Sprintf(`Restart-NetAdapter -Name '%s' -Confirm:$false -ErrorAction Stop`, strings.ReplaceAll(name, "'", "''"))
 	if _, err := runPowerShell(ctx, script); err == nil {
 		return nil
 	}
 	return runElevatedPowerShell(ctx, script)
 }
 
-// StopProxyCore stops common proxy clients and TUN cores on Windows.
+func buildWindowsStopProxyScript() string {
+	return `$names = @('v2rayN','clash-verge','Clash for Windows','FlClash','sing-box','xray','mihomo','clash')
+foreach ($n in $names) { Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }`
+}
+
+// StopProxyCore stops common proxy clients and TUN cores on Windows (elevating via UAC if any high-privilege core lingers).
 func StopProxyCore(ctx context.Context) error {
-	procs := []string{
-		"v2rayN.exe", "clash-verge.exe", "Clash for Windows.exe", "FlClash.exe",
-		"sing-box.exe", "xray.exe", "mihomo.exe", "clash.exe",
-	}
-	for _, proc := range procs {
-		_, _ = runCmd(ctx, "taskkill", "/IM", proc, "/T", "/F")
+	script := buildWindowsStopProxyScript()
+	_, _ = runPowerShell(ctx, script)
+
+	// Check if any elevated TUN core is still alive; if so, elevate once to stop it cleanly.
+	checkScript := `if (Get-Process -Name 'sing-box','xray','mihomo','clash','v2rayN','clash-verge' -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }`
+	if _, err := runPowerShell(ctx, checkScript); err != nil {
+		return runElevatedPowerShell(ctx, script)
 	}
 	return nil
 }
@@ -376,10 +458,10 @@ func ApplyFixBatch(ctx context.Context, service, device string, disableProxy boo
 		if name == "" {
 			name = device
 		}
-		elevatedParts = append(elevatedParts, fmt.Sprintf(`Restart-NetAdapter -Name '%s' -Confirm:$false`, strings.ReplaceAll(name, "'", "''")))
+		elevatedParts = append(elevatedParts, fmt.Sprintf(`Restart-NetAdapter -Name '%s' -Confirm:$false -ErrorAction Stop`, strings.ReplaceAll(name, "'", "''")))
 	}
 	if len(elevatedParts) > 0 {
-		combined := strings.Join(elevatedParts, "; ")
+		combined := strings.Join(elevatedParts, "\n")
 		if _, err := runPowerShell(ctx, combined); err != nil {
 			if err := runElevatedPowerShell(ctx, combined); err != nil {
 				return err
@@ -408,3 +490,6 @@ func ApplyRollbackBatch(ctx context.Context, snap model.Snapshot) error {
 	}
 	return FlushDNSCache(ctx)
 }
+
+// Unused import guard when strconv isn't referenced directly.
+var _ = strconv.Itoa
