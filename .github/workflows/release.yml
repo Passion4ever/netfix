@@ -11,15 +11,8 @@ permissions:
 
 jobs:
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
+    name: Build macOS (arm64)
     runs-on: macos-latest
-    strategy:
-      matrix:
-        include:
-          - arch: arm64
-            platform: darwin/arm64
-          - arch: amd64
-            platform: darwin/amd64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,21 +35,21 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           VER="${VERSION#v}"
-          if [[ "$VER" == "main" || -z "$VER" ]]; then VER="0.2.1"; fi
-          wails build -platform ${{ matrix.platform }} -ldflags "-X main.appVersion=${VER} -X main.githubRepo=${{ github.repository }}"
+          if [[ "$VER" == "main" || -z "$VER" ]]; then VER="1.0.1"; fi
+          wails build -platform darwin/arm64 -ldflags "-X main.appVersion=${VER} -X main.githubRepo=${{ github.repository }}"
           chmod +x scripts/fix-mac-icon.sh
           ./scripts/fix-mac-icon.sh build/appicon.png build/bin/NetFix.app
 
       - name: Package dmg
         run: |
           chmod +x scripts/make-dmg.sh
-          ./scripts/make-dmg.sh build/bin/NetFix.app "build/bin/NetFix-macOS-${{ matrix.arch }}.dmg" "NetFix"
+          ./scripts/make-dmg.sh build/bin/NetFix.app "build/bin/NetFix-macOS-arm64.dmg" "NetFix"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NetFix-macOS-${{ matrix.arch }}
-          path: build/bin/NetFix-macOS-${{ matrix.arch }}.dmg
+          name: NetFix-macOS-arm64
+          path: build/bin/NetFix-macOS-arm64.dmg
 
   build-windows:
     name: Build Windows (amd64)
@@ -84,7 +77,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           $ver = $env:VERSION -replace '^v', ''
-          if (-not $ver -or $ver -eq 'main') { $ver = '0.2.1' }
+          if (-not $ver -or $ver -eq 'main') { $ver = '1.0.1' }
           wails build -platform windows/amd64 -ldflags "-X main.appVersion=$ver -X main.githubRepo=${{ github.repository }}"
           Copy-Item build/bin/NetFix.exe build/bin/NetFix-Windows-amd64.exe
 
@@ -112,9 +105,8 @@ jobs:
           generate_release_notes: true
           body: |
             ## 下载说明
-            - **macOS (Apple Silicon / M 芯片)**：下载 `NetFix-macOS-arm64.dmg`，双击打开后拖入 `Applications`
-            - **macOS (Intel 芯片)**：下载 `NetFix-macOS-amd64.dmg`，双击打开后拖入 `Applications`
-            - **Windows 10 / 11**：下载 `NetFix-Windows-amd64.exe`
+            - **macOS (Apple Silicon / M 芯片)**：`NetFix-macOS-arm64.dmg`，双击打开后拖入 `Applications`
+            - **Windows 10 / 11**：`NetFix-Windows-amd64.exe`
 
             > **macOS 首次打开提示「无法验证开发者 / 已损坏」时**，在终端运行一次：
             > ```bash
@@ -122,5 +114,4 @@ jobs:
             > ```
           files: |
             dist/NetFix-macOS-arm64.dmg
-            dist/NetFix-macOS-amd64.dmg
             dist/NetFix-Windows-amd64.exe
