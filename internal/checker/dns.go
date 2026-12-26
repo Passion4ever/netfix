@@ -157,16 +157,15 @@ func checkDNS(ctx context.Context, activeService string, proxyInfo model.ProxyCh
 		}
 	}()
 
-	// When neither proxy nor TUN is active (pure Mainland China direct mode),
-	// foreign domains like google.com are inevitably poisoned by GFW at the ISP level
-	// and cannot be "fixed" locally. Only probe domestic domains (+ check FakeIP residual)
-	// in direct mode; probe foreign domains when proxy or TUN is active.
-	proxyActive := proxyInfo.ProxyTunDetected || proxyInfo.LocalProxyReachable
+	// Only probe foreign domains via the OS system resolver when TUN mode is active.
+	// In System-Proxy-only mode (no TUN) or pure direct mode, the OS resolver is NOT hijacked
+	// by the proxy (browsers resolve foreign domains remotely via the HTTP/SOCKS proxy), so querying
+	// google.com via OS DNS in Mainland China would inevitably hit GFW poisoning and cannot be "fixed" locally.
 	var targets []struct {
 		domain    string
 		isForeign bool
 	}
-	if proxyActive {
+	if proxyInfo.ProxyTunDetected {
 		targets = []struct {
 			domain    string
 			isForeign bool

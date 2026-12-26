@@ -215,7 +215,7 @@ function renderReport(rep) {
   const probes = d.probes || [];
   const nodeBroken = (rep.findings || []).some((f) => f.code === 'PROXY_NODE_BROKEN');
   let healthCls = 'badge-ok';
-  let healthText = proxyActive ? '无污染' : '直连正常';
+  let healthText = p.proxy_tun_detected ? '无污染' : (p.local_proxy_reachable ? '远程解析' : '直连正常');
   for (const pr of probes) {
     if (pr.verdict === 'fake_ip') { healthCls = 'badge-err'; healthText = 'FakeIP 残留'; break; }
     if (pr.verdict === 'cache_poisoned') { healthCls = 'badge-err'; healthText = '缓存毒化'; break; }
@@ -255,6 +255,7 @@ function renderReport(rep) {
 async function refreshMeta() {
   try {
     appInfo = await api().GetAppInfo();
+    document.body.classList.toggle('os-windows', appInfo.os === 'Windows');
     updateAuthBadge();
   } catch (_) {}
 }

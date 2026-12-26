@@ -18,11 +18,10 @@ func main() {
 	app := NewApp()
 
 	err := wails.Run(&options.App{
-		Title:     "NetFix",
-		Width:     680,
-		Height:    442,
-		MinWidth:  620,
-		MinHeight: 420,
+		Title:         "NetFix",
+		Width:         680,
+		Height:        452,
+		DisableResize: true,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
