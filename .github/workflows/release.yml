@@ -47,16 +47,16 @@ jobs:
           chmod +x scripts/fix-mac-icon.sh
           ./scripts/fix-mac-icon.sh build/appicon.png build/bin/NetFix.app
 
-      - name: Package zip
+      - name: Package dmg
         run: |
-          cd build/bin
-          ditto -c -k --sequesterRsrc --keepParent NetFix.app "NetFix-macOS-${{ matrix.arch }}.zip"
+          chmod +x scripts/make-dmg.sh
+          ./scripts/make-dmg.sh build/bin/NetFix.app "build/bin/NetFix-macOS-${{ matrix.arch }}.dmg" "NetFix"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: NetFix-macOS-${{ matrix.arch }}
-          path: build/bin/NetFix-macOS-${{ matrix.arch }}.zip
+          path: build/bin/NetFix-macOS-${{ matrix.arch }}.dmg
 
   build-windows:
     name: Build Windows (amd64)
@@ -112,15 +112,15 @@ jobs:
           generate_release_notes: true
           body: |
             ## 下载说明
-            - **macOS (M1/M2/M3/M4 芯片)**：下载 `NetFix-macOS-arm64.zip`，解压后拖入 `应用程序` 文件夹
-            - **macOS (Intel 芯片)**：下载 `NetFix-macOS-amd64.zip`，解压后拖入 `应用程序` 文件夹
-            - **Windows 10 / 11**：下载 `NetFix-Windows-amd64.exe`，直接双击运行（免安装）
+            - **macOS (Apple Silicon / M 芯片)**：下载 `NetFix-macOS-arm64.dmg`，双击打开后拖入 `Applications`
+            - **macOS (Intel 芯片)**：下载 `NetFix-macOS-amd64.dmg`，双击打开后拖入 `Applications`
+            - **Windows 10 / 11**：下载 `NetFix-Windows-amd64.exe`
 
             > **macOS 首次打开提示「无法验证开发者 / 已损坏」时**，在终端运行一次：
             > ```bash
             > xattr -cr /Applications/NetFix.app
             > ```
           files: |
-            dist/NetFix-macOS-arm64.zip
-            dist/NetFix-macOS-amd64.zip
+            dist/NetFix-macOS-arm64.dmg
+            dist/NetFix-macOS-amd64.dmg
             dist/NetFix-Windows-amd64.exe

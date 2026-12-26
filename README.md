@@ -6,8 +6,8 @@ macOS & Windows 代理与 DNS 污染快速检测、一键修复工具（兼容 v
 
 前往 [Releases](https://github.com/Passion4ever/netfix/releases) 下载对应版本：
 
-- **macOS (Apple Silicon / M 芯片)**：`NetFix-macOS-arm64.zip`
-- **macOS (Intel)**：`NetFix-macOS-amd64.zip`
+- **macOS (Apple Silicon / M 芯片)**：`NetFix-macOS-arm64.dmg`
+- **macOS (Intel)**：`NetFix-macOS-amd64.dmg`
 - **Windows 10 / 11**：`NetFix-Windows-amd64.exe`
 
 > macOS 首次打开如提示「无法验证开发者 / 已损坏」，在终端运行一次：
