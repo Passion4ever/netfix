@@ -100,3 +100,31 @@ func TestDiagnoseDeadVPSUnderTUNDoesNotBlameLocalDNS(t *testing.T) {
 		t.Fatalf("expected single PROXY_NODE_BROKEN finding, got %+v", findings)
 	}
 }
+
+func TestDiagnoseTunWithDeadSystemProxyShowsConflictHint(t *testing.T) {
+	rep := model.Report{
+		Connectivity: model.ConnectivityCheck{
+			DefaultInterface: "WLAN",
+			DirectChinaIPOK:  true,
+		},
+		Proxy: model.ProxyCheck{
+			SystemProxy: model.SystemProxyState{
+				HTTPEnable: true,
+				HTTPProxy:  "127.0.0.1",
+				HTTPPort:   10808,
+			},
+			LocalProxyEndpoint:  "http://127.0.0.1:10808",
+			LocalProxyReachable: false,
+			ProxyTunDetected:    true,
+			ProxyGlobalHTTPOK:   true,
+		},
+	}
+
+	findings := diagnose(rep)
+	if len(findings) != 1 || findings[0].Code != model.IssueZombieSystemProxy {
+		t.Fatalf("expected 1 IssueZombieSystemProxy finding, got %+v", findings)
+	}
+	if len(findings[0].FixActions) != 1 || findings[0].FixActions[0] != model.ActionDisableSysProxy {
+		t.Fatalf("expected only ActionDisableSysProxy when TUN works, got %+v", findings[0].FixActions)
+	}
+}

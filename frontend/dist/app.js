@@ -3,6 +3,7 @@ const api = () => window.go?.main?.App;
 
 let appInfo = { os: '', version: '', passwordless: false, supports_passwordless: false };
 let updateInfo = null;
+let updating = false;
 let currentIPs = { direct: '', global: '' };
 let busy = false;
 let toastTimer = null;
@@ -80,6 +81,7 @@ function openModal(title, bodyHTML, footerButtons) {
 }
 
 function closeModal() {
+  if (updating) return;
   el('modal-backdrop').classList.add('hidden');
 }
 
@@ -433,6 +435,125 @@ function handlePanicClick() {
   );
 }
 
+function formatMB(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function updateModalProgress(p) {
+  const wrap = el('update-progress-wrap');
+  const fill = el('update-progress-fill');
+  const text = el('update-progress-text');
+  const pctEl = el('update-progress-pct');
+  if (!wrap) return;
+  wrap.classList.remove('hidden');
+  const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
+  if (fill) fill.style.width = `${pct}%`;
+  if (text) text.textContent = p.message || '正在更新...';
+  if (pctEl) pctEl.textContent = p.stage === 'downloading' ? `${pct}%` : '';
+}
+
+function handleUpdateClick() {
+  if (!updateInfo?.has_update || updating) return;
+  const sizeText = formatMB(updateInfo.asset_size);
+  const notesLines = (updateInfo.release_notes || '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const notesHTML = notesLines.length
+    ? `<ul class="update-notes">${notesLines.map((l) => `<li>${escapeHTML(l)}</li>`).join('')}</ul>`
+    : '';
+
+  const metaLine = `v${escapeHTML(updateInfo.current_version)} → v${escapeHTML(updateInfo.latest_version)}${sizeText ? ` · ${escapeHTML(sizeText)}` : ''}`;
+
+  const bodyHTML = `
+    <div class="update-meta mono-sm">${metaLine}</div>
+    ${notesHTML}
+    <div id="update-progress-wrap" class="update-progress-wrap hidden">
+      <div class="progress-track"><div id="update-progress-fill" class="progress-fill"></div></div>
+      <div class="progress-row">
+        <span id="update-progress-text" class="muted small">准备下载...</span>
+        <span id="update-progress-pct" class="mono-sm muted">0%</span>
+      </div>
+    </div>
+    <p id="update-error-text" class="update-error small hidden"></p>
+  `;
+
+  const buttons = [];
+  if (updateInfo.release_url) {
+    buttons.push({
+      text: '手动下载',
+      cls: 'btn-secondary',
+      onClick: () => {
+        if (!updating) api().OpenURL(updateInfo.release_url);
+      },
+    });
+  } else {
+    buttons.push({ text: '稍后', cls: 'btn-secondary', onClick: closeModal });
+  }
+
+  if (updateInfo.can_self_update && updateInfo.download_url) {
+    buttons.push({
+      text: '立即更新',
+      cls: 'btn-accent',
+      onClick: startInAppUpdate,
+    });
+  }
+
+  openModal(`更新到 v${updateInfo.latest_version}`, bodyHTML, buttons);
+}
+
+async function startInAppUpdate() {
+  if (updating) return;
+  updating = true;
+  const closeBtn = el('modal-close');
+  if (closeBtn) closeBtn.disabled = true;
+  const footerBtns = el('modal-footer').querySelectorAll('button');
+  footerBtns.forEach((b) => { b.disabled = true; });
+  const errEl = el('update-error-text');
+  if (errEl) errEl.classList.add('hidden');
+  updateModalProgress({ stage: 'downloading', percent: 0, message: '正在连接下载...' });
+
+  try {
+    const res = await api().DownloadAndApplyUpdate();
+    if (res?.success && res?.restarting) {
+      updateModalProgress({ stage: 'restarting', percent: 100, message: res.message || '更新完成，正在重启...' });
+      return;
+    }
+    updating = false;
+    if (closeBtn) closeBtn.disabled = false;
+    if (res?.success) {
+      updateModalProgress({ stage: 'fallback', percent: 100, message: res.message || '已下载新版安装包' });
+      const footer = el('modal-footer');
+      footer.innerHTML = '';
+      const doneBtn = document.createElement('button');
+      doneBtn.className = 'btn btn-accent';
+      doneBtn.textContent = '关闭';
+      doneBtn.onclick = closeModal;
+      footer.appendChild(doneBtn);
+      return;
+    }
+    if (errEl) {
+      errEl.textContent = `${res?.message || '更新失败'}${res?.error ? `（${res.error}）` : ''}`;
+      errEl.classList.remove('hidden');
+    }
+    footerBtns.forEach((b) => { b.disabled = false; });
+    const primary = el('modal-footer').querySelector('.btn-accent');
+    if (primary) primary.textContent = '重试更新';
+  } catch (err) {
+    updating = false;
+    if (closeBtn) closeBtn.disabled = false;
+    if (errEl) {
+      errEl.textContent = `更新失败：${err}`;
+      errEl.classList.remove('hidden');
+    }
+    footerBtns.forEach((b) => { b.disabled = false; });
+    const primary = el('modal-footer').querySelector('.btn-accent');
+    if (primary) primary.textContent = '重试更新';
+  }
+}
+
 async function init() {
   el('btn-refresh').onclick = () => runCheck(false);
   el('btn-fix').onclick = handleFixClick;
@@ -441,9 +562,7 @@ async function init() {
   el('btn-auth').onclick = handleAuthClick;
   el('btn-copy-direct').onclick = () => copyIP(currentIPs.direct, el('btn-copy-direct'));
   el('btn-copy-global').onclick = () => copyIP(currentIPs.global, el('btn-copy-global'));
-  el('btn-update').onclick = () => {
-    if (updateInfo?.release_url) api().OpenURL(updateInfo.release_url);
-  };
+  el('btn-update').onclick = handleUpdateClick;
   el('modal-close').onclick = closeModal;
   el('modal-backdrop').onclick = (e) => {
     if (e.target === el('modal-backdrop')) closeModal();
@@ -451,9 +570,12 @@ async function init() {
 
   if (window.runtime?.EventsOn) {
     window.runtime.EventsOn('network:changed', () => {
-      if (!busy && el('modal-backdrop').classList.contains('hidden')) {
+      if (!busy && !updating && el('modal-backdrop').classList.contains('hidden')) {
         runCheck(true);
       }
+    });
+    window.runtime.EventsOn('update:progress', (p) => {
+      if (p) updateModalProgress(p);
     });
   }
 
@@ -463,7 +585,7 @@ async function init() {
   // Silent background GitHub release update check
   try {
     const upd = await api().CheckUpdate();
-    if (upd?.has_update && upd.release_url) {
+    if (upd?.has_update && (upd.can_self_update || upd.release_url)) {
       updateInfo = upd;
       el('update-label').textContent = `v${upd.latest_version}`;
       el('btn-update').classList.remove('hidden');

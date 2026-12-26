@@ -286,14 +286,25 @@ func diagnose(r model.Report) []model.Finding {
 
 	// 2. Zombie System Proxy (system proxy enabled, but local port unreachable)
 	if r.Proxy.SystemProxy.AnyEnabled() && r.Proxy.LocalProxyEndpoint != "" && !r.Proxy.LocalProxyReachable {
-		findings = append(findings, model.Finding{
-			Code:       model.IssueZombieSystemProxy,
-			Severity:   model.SeverityCritical,
-			Title:      "僵尸系统代理（端口无响应）",
-			Detail:     fmt.Sprintf("系统代理仍指向 %s，但本地端口未监听，会导致网页打不开。", r.Proxy.LocalProxyEndpoint),
-			Suggestion: "点「一键修复」自动关闭僵尸代理，或重新启动 v2rayN。",
-			FixActions: []model.FixActionType{model.ActionDisableSysProxy, model.ActionFlushDNSCache},
-		})
+		if r.Proxy.ProxyTunDetected && r.Proxy.ProxyGlobalHTTPOK {
+			findings = append(findings, model.Finding{
+				Code:       model.IssueZombieSystemProxy,
+				Severity:   model.SeverityCritical,
+				Title:      "系统代理端口无响应（与 TUN 冲突）",
+				Detail:     fmt.Sprintf("TUN 已正常工作，但系统代理仍指向无响应的 %s（如 v2rayN 未开启「额外监听端口」），会导致部分软件打不开网页。", r.Proxy.LocalProxyEndpoint),
+				Suggestion: "点「一键修复」关闭冗余系统代理，或在代理软件 TUN 设置中开启「额外监听端口」。",
+				FixActions: []model.FixActionType{model.ActionDisableSysProxy},
+			})
+		} else {
+			findings = append(findings, model.Finding{
+				Code:       model.IssueZombieSystemProxy,
+				Severity:   model.SeverityCritical,
+				Title:      "僵尸系统代理（端口无响应）",
+				Detail:     fmt.Sprintf("系统代理仍指向 %s，但本地端口未监听，会导致网页打不开。", r.Proxy.LocalProxyEndpoint),
+				Suggestion: "点「一键修复」自动关闭僵尸代理，或重新启动代理软件。",
+				FixActions: []model.FixActionType{model.ActionDisableSysProxy, model.ActionFlushDNSCache},
+			})
+		}
 	}
 
 	// 3. Proxy/TUN alive locally, but upstream VPS/node fails (covers BOTH System Proxy and TUN-only modes!)

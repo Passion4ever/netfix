@@ -19,7 +19,7 @@ import (
 
 // Overridden at build time via -ldflags "-X main.appVersion=... -X main.githubRepo=owner/repo"
 var (
-	appVersion = "1.0.2"
+	appVersion = "1.0.3"
 	githubRepo = "Passion4ever/netfix"
 )
 
@@ -46,9 +46,11 @@ type App struct {
 	ctx                          context.Context
 	pauseWatcher                 atomic.Bool
 	restoreCleanDNSOnProxyResume atomic.Bool
+	updating                     atomic.Bool
 	activeService                atomic.Value
 	mu                           sync.Mutex
 	lastReport                   *model.Report
+	lastUpdate                   *UpdateInfo
 }
 
 // NewApp creates a new App instance.
@@ -59,6 +61,7 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	platform.SetGUIMode(true)
+	go cleanupOldUpdateArtifacts()
 	go a.watchNetworkChanges(ctx)
 }
 

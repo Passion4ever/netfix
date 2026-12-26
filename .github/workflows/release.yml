@@ -99,6 +99,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum NetFix-macOS-arm64.dmg NetFix-Windows-amd64.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
@@ -115,3 +121,4 @@ jobs:
           files: |
             dist/NetFix-macOS-arm64.dmg
             dist/NetFix-Windows-amd64.exe
+            dist/SHA256SUMS.txt
