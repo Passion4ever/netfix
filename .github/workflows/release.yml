@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS (${{ matrix.arch }})
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       matrix:
         include:
