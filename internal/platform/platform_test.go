@@ -105,3 +105,43 @@ func TestParseWindowsNetshDNS(t *testing.T) {
 	// Verify model import used cleanly
 	_ = model.SystemProxyState{}
 }
+
+func TestResolveWindowsActiveAdapter(t *testing.T) {
+	services := []model.NetworkService{
+		{Name: "以太网", HardwarePort: "Realtek PCIe GbE", Disabled: true}, // Disconnected
+		{Name: "VMware Network Adapter VMnet1", HardwarePort: "VMware Virtual Ethernet Adapter", Disabled: false},
+		{Name: "蓝牙网络连接", HardwarePort: "Bluetooth Device (Personal Area Network)", Disabled: false},
+		{Name: "singbox_tun", HardwarePort: "Wintun Userspace Tunnel", Disabled: false},
+		{Name: "WLAN", HardwarePort: "Intel(R) Wi-Fi 6E AX211", Disabled: false},
+	}
+
+	got := ResolveWindowsActiveAdapter(services, "singbox_tun")
+	if got != "WLAN" {
+		t.Fatalf("expected physical Up adapter WLAN, got %q", got)
+	}
+
+	// When a wrapped VPN uses a generic TUN/VPN name, still resolve physical adapter
+	got2 := ResolveWindowsActiveAdapter(services, "AirportVPN Tunnel")
+	if got2 != "WLAN" {
+		t.Fatalf("expected WLAN when default route is wrapped VPN, got %q", got2)
+	}
+}
+
+func TestCollectLocalProxyPorts(t *testing.T) {
+	st := model.SystemProxyState{
+		HTTPEnable:  true,
+		HTTPProxy:   "127.0.0.1",
+		HTTPPort:    7897,
+		HTTPSEnable: true,
+		HTTPSProxy:  "127.0.0.1",
+		HTTPSPort:   7897,
+		SOCKSEnable: true,
+		SOCKSProxy:  "localhost",
+		SOCKSPort:   10808,
+	}
+	ports := CollectLocalProxyPorts(st)
+	want := []int{7897, 10808}
+	if !reflect.DeepEqual(ports, want) {
+		t.Fatalf("got ports %v, want %v", ports, want)
+	}
+}

@@ -223,7 +223,7 @@ func Panic(ctx context.Context, service, device string, opts Options) model.FixR
 		plan = append(plan, PlannedStep{
 			Action: model.ActionStopProxyCore,
 			Title:  "退出代理客户端并关闭 TUN",
-			Detail: "优雅关闭 v2rayN 及其 sing-box / xray 虚拟网卡进程",
+			Detail: "关闭代理客户端及其 TUN 虚拟网卡进程",
 		})
 	}
 	plan = append(plan, PlannedStep{
@@ -248,15 +248,15 @@ func Panic(ctx context.Context, service, device string, opts Options) model.FixR
 
 	plan = append(plan, PlannedStep{
 		Action: model.ActionFlushDNSCache,
-		Title:  "刷新 macOS DNS 缓存",
+		Title:  "刷新系统 DNS 缓存",
 		Detail: "清理残留 FakeIP 与污染记录",
 	})
 
 	if opts.BounceWiFi {
 		plan = append(plan, PlannedStep{
 			Action: model.ActionBounceWiFi,
-			Title:  "重启 Wi-Fi 网卡",
-			Detail: "断开并重连 Wi-Fi 以刷新路由与 DHCP",
+			Title:  "重启网络接口",
+			Detail: "断开并重连网络接口以刷新路由与 DHCP",
 		})
 	}
 

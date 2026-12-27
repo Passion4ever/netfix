@@ -61,4 +61,14 @@ func TestWindowsLivePlatformAPIs(t *testing.T) {
 	if _, err := ListActiveTuns(ctx); err != nil {
 		t.Fatalf("ListActiveTuns failed: %v", err)
 	}
+
+	// 3. Verify StopProxyCore script executes cleanly with no proxy running (no syntax errors)
+	if err := StopProxyCore(ctx); err != nil {
+		t.Fatalf("StopProxyCore failed with no proxy running: %v", err)
+	}
+
+	// 4. Verify GBK/ANSI decoding returns valid UTF-8
+	if s := decodeWindowsBytes([]byte("hello world")); s != "hello world" {
+		t.Fatalf("decodeWindowsBytes ASCII mismatch: %q", s)
+	}
 }

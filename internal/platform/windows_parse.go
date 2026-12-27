@@ -112,6 +112,119 @@ func FormatWindowsProxyServer(st model.SystemProxyState) (enable bool, proxyServ
 	return true, strings.Join(parts, ";")
 }
 
+// CollectLocalProxyPorts returns unique local proxy ports configured in SystemProxyState.
+// Used on Windows to dynamically discover and stop any wrapped/white-label proxy client owning that port.
+func CollectLocalProxyPorts(st model.SystemProxyState) []int {
+	isLoopbackHost := func(h string) bool {
+		h = strings.ToLower(strings.TrimSpace(strings.Trim(h, "[]")))
+		return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "0.0.0.0"
+	}
+	seen := make(map[int]struct{})
+	var ports []int
+	add := func(enabled bool, host string, port int) {
+		if !enabled || port <= 0 || port > 65535 || !isLoopbackHost(host) {
+			return
+		}
+		if _, ok := seen[port]; !ok {
+			seen[port] = struct{}{}
+			ports = append(ports, port)
+		}
+	}
+	add(st.HTTPEnable, st.HTTPProxy, st.HTTPPort)
+	add(st.HTTPSEnable, st.HTTPSProxy, st.HTTPSPort)
+	add(st.SOCKSEnable, st.SOCKSProxy, st.SOCKSPort)
+	return ports
+}
+
+// IsWindowsTunAdapter reports whether a Windows adapter name/description looks like a proxy/VPN TUN/TAP adapter.
+func IsWindowsTunAdapter(name, desc string) bool {
+	lower := strings.ToLower(name + " " + desc)
+	keywords := []string{
+		"wintun", "sing-box", "singbox", "clash", "mihomo", "flclash",
+		"meta", "tailscale", "wireguard", "utun", "tun", "tap-windows",
+		"openvpn", "v2ray", "xray", "nekobox", "nekoray", "karing",
+		"hiddify", "nyanpasu", "v2box", "shadow", "warp", "zerotier",
+		"vpn", "proxy", "clash-verge", "sparkle",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsWindowsVirtualNonPhysicalAdapter reports whether a Windows adapter is a virtual/hypervisor/bluetooth adapter
+// that should not be chosen as the primary physical internet adapter.
+func IsWindowsVirtualNonPhysicalAdapter(name, desc string) bool {
+	if IsWindowsTunAdapter(name, desc) {
+		return true
+	}
+	lower := strings.ToLower(name + " " + desc)
+	virtuals := []string{
+		"vmware", "vmnet", "virtualbox", "vbox", "hyper-v", "vethernet",
+		"bluetooth", "蓝牙", "loopback", "teredo", "isatap",
+		"kernel debug", "wan miniport", "npcap", "microsoft wi-fi direct",
+		"virtual", "radmin", "hamachi",
+	}
+	for _, kw := range virtuals {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveWindowsActiveAdapter chooses the active physical Windows network adapter,
+// avoiding TUN/VPN/virtual/disconnected adapters so DNS resets never fail on vanished TUN interfaces.
+func ResolveWindowsActiveAdapter(services []model.NetworkService, defaultIface string) string {
+	// 1. If default route interface is already a non-TUN, non-virtual Up adapter, prefer it directly.
+	if defaultIface != "" && !IsWindowsVirtualNonPhysicalAdapter(defaultIface, "") {
+		for _, s := range services {
+			if strings.EqualFold(s.Name, defaultIface) {
+				if !s.Disabled && !IsWindowsVirtualNonPhysicalAdapter(s.Name, s.HardwarePort) {
+					return s.Name
+				}
+				break
+			}
+		}
+		if len(services) == 0 {
+			return defaultIface
+		}
+	}
+
+	// 2. Otherwise pick the best Up physical adapter (prefer WLAN / Wi-Fi / Ethernet / 以太网).
+	var fallbackUp string
+	for _, s := range services {
+		if s.Disabled || IsWindowsVirtualNonPhysicalAdapter(s.Name, s.HardwarePort) {
+			continue
+		}
+		if fallbackUp == "" {
+			fallbackUp = s.Name
+		}
+		lower := strings.ToLower(s.Name + " " + s.HardwarePort)
+		if strings.Contains(lower, "wlan") || strings.Contains(lower, "wi-fi") ||
+			strings.Contains(lower, "wireless") || strings.Contains(lower, "以太网") ||
+			strings.Contains(lower, "ethernet") {
+			return s.Name
+		}
+	}
+	if fallbackUp != "" {
+		return fallbackUp
+	}
+
+	// 3. Last resort: any non-TUN Up adapter, or defaultIface.
+	for _, s := range services {
+		if !s.Disabled && !IsWindowsTunAdapter(s.Name, s.HardwarePort) {
+			return s.Name
+		}
+	}
+	if defaultIface != "" {
+		return defaultIface
+	}
+	return "WLAN"
+}
+
 // ParseWindowsTasklistCSV parses `tasklist /FO CSV /NH` output for known proxy processes.
 func ParseWindowsTasklistCSV(output string) []model.ProxyProcess {
 	r := csv.NewReader(strings.NewReader(output))
